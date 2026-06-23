@@ -1,0 +1,2377 @@
+--[[
+    Aimbot by Xylo's Marketplace
+    Insert = menu | RMB = aim | Q = wallbang | PageDown = toggle | Alt+Shift = unload
+]]
+
+local Config = {
+    AimKey = Enum.UserInputType.MouseButton2,
+    Smoothness = 2,
+    TargetPart = "Head",
+    TeamCheck = true,
+    WallCheck = false,
+    FOVCircle = true,
+    FOVRadius = 220,
+    FOVThickness = 1.5,
+
+    WallbangKey = Enum.KeyCode.Q,
+    Wallbang = false,
+    WallbangRemoteHook = true,
+    ACBypass = true,
+
+    ESP = true,
+    NameESP = true,
+    HealthESP = true,
+    TracerESP = true,
+    DistanceESP = true,
+    PlayerList = true,
+    ESPColor = Color3.fromRGB(230, 57, 70),
+    TracerColor = Color3.fromRGB(230, 57, 70),
+    ESPThickness = 1.5,
+
+    MenuKey = Enum.KeyCode.Insert,
+    ToggleKey = Enum.KeyCode.PageDown,
+    UnloadKey1 = Enum.KeyCode.LeftAlt,
+    UnloadKey2 = Enum.KeyCode.LeftShift,
+}
+
+-- // Do not edit below // --
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+    LocalPlayer = Players.PlayerAdded:Wait()
+end
+local Camera = workspace.CurrentCamera
+
+local FPS_HEAD_NAMES = {
+    "Head", "head", "HeadHB", "HeadHitbox", "HitboxHead", "Hitbox",
+    "HeadPart", "HeadCollider", "FakeHead",
+}
+
+local CORE_BODY_PARTS = {
+    Head = true, HumanoidRootPart = true, UpperTorso = true, LowerTorso = true,
+    Torso = true, LeftUpperArm = true, LeftLowerArm = true, LeftHand = true,
+    RightUpperArm = true, RightLowerArm = true, RightHand = true,
+    LeftUpperLeg = true, LeftLowerLeg = true, LeftFoot = true,
+    RightUpperLeg = true, RightLowerLeg = true, RightFoot = true,
+    ["Left Arm"] = true, ["Right Arm"] = true, ["Left Leg"] = true, ["Right Leg"] = true,
+}
+
+local BOUNDING_OFFSETS = {
+    Vector3.new(-1, 1, -1), Vector3.new(1, 1, -1), Vector3.new(-1, -1, -1), Vector3.new(1, -1, -1),
+    Vector3.new(-1, 1, 1), Vector3.new(1, 1, 1), Vector3.new(-1, -1, 1), Vector3.new(1, -1, 1),
+}
+
+local TEAM_ATTRIBUTE_NAMES = {
+    "Team", "TeamName", "team", "teamName", "AllyTeam", "TeamId", "teamId",
+    "Party", "PartyId", "Squad", "SquadId", "Side", "side", "Group", "GroupId",
+}
+local TEAM_VALUE_NAMES = {
+    "Team", "team", "TeamName", "AllyTeam", "TeamId", "Party", "Squad", "Side",
+}
+local NON_TEAM_FOLDER_NAMES = {
+    workspace = true, characters = true, live = true, players = true,
+    map = true, world = true, game = true, lobby = true, spawned = true,
+}
+local TEAM_FOLDER_KEYWORDS = {
+    "team", "red", "blue", "green", "yellow", "ally", "squad", "group", "party",
+    "alpha", "bravo", "charlie", "delta", "friendly", "attackers", "defenders",
+}
+
+local SAVE_KEYS = {
+    "Smoothness", "TargetPart", "TeamCheck", "WallCheck",
+    "FOVCircle", "FOVRadius", "FOVThickness", "Wallbang", "WallbangRemoteHook", "ACBypass",
+    "ESP", "NameESP", "HealthESP", "TracerESP", "DistanceESP", "PlayerList", "ESPThickness",
+}
+
+local CONFIG_FILE = "UniversalCombat_Config.json"
+
+local aimbotEnabled = true
+local espEnabled = true
+local scriptActive = true
+local aiming = false
+local connections = {}
+local espObjects = {}
+local playerListGui = nil
+local playerListScroll = nil
+local playerListLayout = nil
+local playerListRows = {}
+local fovCircle = nil
+local fovRing = nil
+local fovStroke = nil
+local lockedTarget = nil
+local menuGui, menuMain, menuOpen = nil, nil, false
+local menuRefreshers = {}
+local menuDrag = { active = false, start = Vector2.zero, origin = nil }
+local destroyMenu, toggleMenu, refreshMenuControls
+local characterPartCache = {}
+local lastEspUpdate = 0
+local lastListUpdate = 0
+local lastFovScan = 0
+local fovHasTarget = false
+local ESP_UPDATE_INTERVAL = 1 / 25
+local LIST_UPDATE_INTERVAL = 0.35
+local FOV_SCAN_INTERVAL = 0.15
+
+-- Wallbang + anti-cheat bypass state
+local wallbangHooks = {
+    installed = false,
+    bypass = false,
+    oldNamecall = nil,
+    namecallHandler = nil,
+    enemyParts = {},
+    lastPartScan = 0,
+}
+
+local acBypass = {
+    installed = false,
+    oldDetected = nil,
+    oldKill = nil,
+    oldDebugInfo = nil,
+}
+
+local RAYCAST_METHODS = {
+    Raycast = true,
+    Spherecast = true,
+    Blockcast = true,
+    FindPartOnRay = true,
+    FindPartOnRayWithIgnoreList = true,
+}
+
+local REMOTE_METHODS = {
+    FireServer = true,
+    fireServer = true,
+    InvokeServer = true,
+    invokeServer = true,
+}
+
+local SHOOT_REMOTE_KEYWORDS = {
+    "shoot", "fire", "hit", "damage", "bullet", "gun", "attack", "shot", "ray", "weapon", "kill",
+}
+
+local function wrapClosure(fn)
+    if newcclosure then
+        return newcclosure(fn)
+    end
+    return fn
+end
+
+local function isAdonisDetection(info)
+    local text = tostring(info):lower()
+    return text:find("detector detected", 1, true)
+        or text:find("namecall", 1, true)
+        or text:find("fireserver", 1, true)
+        or text:find("invokeserver", 1, true)
+        or text:find("hook", 1, true)
+        or text:find("tamper protection", 1, true)
+        or text:find("anticheat", 1, true)
+        or text:find("anti cheat", 1, true)
+        or text:find("adonis", 1, true)
+end
+
+local function neutralizeNamecallDetectors()
+    if not (getgc and getconstants and hookfunction) then return end
+
+    local ok, gcObjects = pcall(getgc, true)
+    if not ok or type(gcObjects) ~= "table" then return end
+
+    for _, obj in ipairs(gcObjects) do
+        if type(obj) == "function" then
+            local constantsOk, constants = pcall(getconstants, obj)
+            if constantsOk and type(constants) == "table" then
+                local isNamecallDetector = false
+                for _, constant in ipairs(constants) do
+                    if constant == "namecallInstance" or constant == "newindexInstance" or constant == "indexInstance" then
+                        isNamecallDetector = true
+                        break
+                    end
+                end
+                if isNamecallDetector then
+                    pcall(function()
+                        hookfunction(obj, wrapClosure(function()
+                            return false
+                        end))
+                    end)
+                end
+            end
+        end
+    end
+end
+
+local function installACBypass()
+    if not Config.ACBypass then return false end
+    if acBypass.installed then return true end
+
+    local ok, err = pcall(function()
+        neutralizeNamecallDetectors()
+
+        local detectedFunc, killFunc
+        local gcOk, gcObjects = pcall(getgc, true)
+
+        if gcOk and type(gcObjects) == "table" then
+            for _, obj in ipairs(gcObjects) do
+                if type(obj) == "table" then
+                    local detectRef = rawget(obj, "Detected")
+                    local killRef = rawget(obj, "Kill")
+
+                    if type(detectRef) == "function" and not detectedFunc then
+                        detectedFunc = detectRef
+                    end
+
+                    if rawget(obj, "Variables") and rawget(obj, "Process") and type(killRef) == "function" and not killFunc then
+                        killFunc = killRef
+                    end
+                end
+            end
+        end
+
+        if detectedFunc and hookfunction and not acBypass.oldDetected then
+            local oldDetected
+            oldDetected = hookfunction(detectedFunc, wrapClosure(function(action, info, nocrash)
+                if action == "_" then
+                    return true
+                end
+                if action == "kick" or action == "crash" then
+                    return true
+                end
+                if isAdonisDetection(info) then
+                    return true
+                end
+                return oldDetected(action, info, nocrash)
+            end))
+            acBypass.oldDetected = oldDetected
+        end
+
+        if killFunc and hookfunction and not acBypass.oldKill then
+            acBypass.oldKill = hookfunction(killFunc, wrapClosure(function() end))
+        end
+
+        local renv = getrenv and getrenv()
+        if renv and renv.debug and type(renv.debug.info) == "function" and hookfunction and not acBypass.oldDebugInfo then
+            local oldDebugInfo = renv.debug.info
+            acBypass.oldDebugInfo = hookfunction(oldDebugInfo, wrapClosure(function(funcOrLevel, infoType, ...)
+                if type(funcOrLevel) == "function" and wallbangHooks.namecallHandler and funcOrLevel == wallbangHooks.namecallHandler then
+                    if infoType == "s" then return "[C]" end
+                    if infoType == "l" then return -1 end
+                    if infoType == "n" then return "" end
+                    if infoType == "a" then return 0 end
+                    if infoType == "f" then return wallbangHooks.namecallHandler end
+                end
+                return acBypass.oldDebugInfo(funcOrLevel, infoType, ...)
+            end))
+        end
+    end)
+
+    if not ok then
+        warn("[UniversalCombat] AC bypass failed: " .. tostring(err))
+    end
+
+    acBypass.installed = acBypass.oldDetected ~= nil or acBypass.oldDebugInfo ~= nil
+    return acBypass.installed
+end
+
+local function startACBypassLoop()
+    if not Config.ACBypass then return end
+
+    task.spawn(function()
+        for _ = 1, 45 do
+            if not scriptActive then return end
+            installACBypass()
+            if acBypass.installed then break end
+            task.wait(1)
+        end
+
+        while scriptActive do
+            installACBypass()
+            task.wait(4)
+        end
+    end)
+end
+
+local MURDER_DUELS_PLACES = {
+    [120851538706364] = true,
+}
+
+local function isMurderDuels()
+    if MURDER_DUELS_PLACES[game.PlaceId] then
+        return true
+    end
+    local n = game.Name:lower()
+    return n:find("murder", 1, true) and n:find("duel", 1, true)
+end
+
+local function wallbangUsesHooks()
+    return Config.Wallbang
+end
+
+local function isFPSGame()
+    return isMurderDuels() or UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter
+end
+
+local function resolveMouseMove()
+    return type(mousemoverel) == "function" and mousemoverel
+        or (Input and Input.MouseMove)
+        or (syn and syn.mousemoverel)
+        or (fluxus and fluxus.mousemoverel)
+        or nil
+end
+
+local function newDrawing(className)
+    if not Drawing or not Drawing.new then return nil end
+    return Drawing.new(className)
+end
+
+local function removeDrawing(d)
+    if d then
+        pcall(function()
+            d.Visible = false
+            d:Remove()
+        end)
+    end
+end
+
+local function track(conn) table.insert(connections, conn) return conn end
+
+local function getNotifyParent()
+    if gethui then
+        local ok, hui = pcall(gethui)
+        if ok and hui then
+            return hui
+        end
+    end
+    return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function protectGui(gui)
+    if not gui then
+        return
+    end
+
+    pcall(function()
+        if syn and syn.protect_gui then
+            syn.protect_gui(gui)
+        end
+    end)
+    pcall(function()
+        if protectgui then
+            protectgui(gui)
+        end
+    end)
+    pcall(function()
+        if fluxus and fluxus.protect_gui then
+            fluxus.protect_gui(gui)
+        end
+    end)
+end
+
+local function showNotification(text)
+    local parent = getNotifyParent()
+    local old = parent:FindFirstChild("XyloAimbotNotify")
+    if old then old:Destroy() end
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "XyloAimbotNotify"
+    sg.ResetOnSpawn = false
+    sg.DisplayOrder = 10000
+    sg.Parent = parent
+    protectGui(sg)
+    local f = Instance.new("Frame")
+    f.AnchorPoint = Vector2.new(1, 1)
+    f.Position = UDim2.new(1, -16, 1, -16)
+    f.Size = UDim2.new(0, 170, 0, 34)
+    f.BackgroundColor3 = Color3.fromRGB(18, 10, 12)
+    f.BackgroundTransparency = 0.72
+    f.BorderSizePixel = 0
+    f.Parent = sg
+    Instance.new("UICorner", f).CornerRadius = UDim.new(0, 6)
+    local s = Instance.new("UIStroke", f)
+    s.Color = Color3.fromRGB(230, 57, 70)
+    s.Thickness = 1
+    s.Transparency = 0.5
+    local l = Instance.new("TextLabel", f)
+    l.BackgroundTransparency = 1
+    l.Size = UDim2.fromScale(1, 1)
+    l.Font = Enum.Font.GothamSemibold
+    l.Text = text
+    l.TextColor3 = Color3.fromRGB(220, 220, 230)
+    l.TextSize = 13
+    task.delay(2.5, function() if sg.Parent then sg:Destroy() end end)
+end
+
+local function isAlive(character)
+    local hum = character and character:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return false end
+    if hum:GetState() == Enum.HumanoidStateType.Dead then return false end
+    if character:GetAttribute("Dead") or character:GetAttribute("Downed") then return false end
+    return true
+end
+
+local function getCharacterHealth(character)
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not humanoid then
+        return nil
+    end
+    return math.clamp(math.floor(humanoid.Health + 0.5), 0, math.huge)
+end
+
+local function getHealthTextColor(health, maxHealth)
+    local pct = health / math.max(maxHealth, 1)
+    if pct > 0.6 then
+        return Color3.fromRGB(90, 255, 130)
+    end
+    if pct > 0.3 then
+        return Color3.fromRGB(255, 220, 90)
+    end
+    return Color3.fromRGB(255, 90, 90)
+end
+
+local function isNeutralTeamColor(c)
+    if not c then return true end
+    local n = c.Name
+    return n == "Medium stone grey" or n == "White" or n == "Institutional white" or n == "Black"
+end
+
+local function getAttributeTeam(player)
+    for _, a in ipairs(TEAM_ATTRIBUTE_NAMES) do
+        local v = player:GetAttribute(a)
+        if v ~= nil and v ~= "" then return tostring(v) end
+    end
+    local char = player.Character
+    if char then
+        for _, a in ipairs(TEAM_ATTRIBUTE_NAMES) do
+            local v = char:GetAttribute(a)
+            if v ~= nil and v ~= "" then return tostring(v) end
+        end
+    end
+    return nil
+end
+
+local function getValueTeam(player)
+    for _, n in ipairs(TEAM_VALUE_NAMES) do
+        local o = player:FindFirstChild(n)
+        if o and (o:IsA("StringValue") or o:IsA("IntValue")) and o.Value ~= "" then
+            return tostring(o.Value)
+        end
+    end
+    local ls = player:FindFirstChild("leaderstats") or player:FindFirstChild("Leaderstats")
+    if ls then
+        for _, n in ipairs(TEAM_VALUE_NAMES) do
+            local o = ls:FindFirstChild(n)
+            if o and o.Value ~= "" then return tostring(o.Value) end
+        end
+    end
+    return nil
+end
+
+local function isTeamFolder(folder)
+    if not folder or not (folder:IsA("Folder") or folder:IsA("Model")) then return false end
+    local name = folder.Name:lower()
+    if NON_TEAM_FOLDER_NAMES[name] then return false end
+    for _, k in ipairs(TEAM_FOLDER_KEYWORDS) do
+        if name:find(k, 1, true) then return true end
+    end
+    return folder.Parent and folder.Parent.Name:lower():find("team", 1, true) ~= nil
+end
+
+local function gameHasOpposingTeams()
+    local teams = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Team then
+            teams[p.Team] = true
+        end
+    end
+    local count = 0
+    for _ in pairs(teams) do
+        count = count + 1
+    end
+    return count >= 2
+end
+
+local function gameHasOpposingTeamColors()
+    local colors = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        local c = p.TeamColor
+        if c and not isNeutralTeamColor(c) then
+            colors[c.Name] = true
+        end
+    end
+    local count = 0
+    for _ in pairs(colors) do
+        count = count + 1
+    end
+    return count >= 2
+end
+
+local function gameHasOpposingTeamKeys()
+    local keys = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        local key = getSharedTeamKey(p)
+        if key then
+            keys[key] = true
+        end
+    end
+    local count = 0
+    for _ in pairs(keys) do
+        count = count + 1
+    end
+    return count >= 2
+end
+
+local function hasRealTeamSplit()
+    return gameHasOpposingTeams() or gameHasOpposingTeamColors() or gameHasOpposingTeamKeys()
+end
+
+local function isMurderDuels1v1()
+    if not isMurderDuels() then
+        return false
+    end
+
+    local attrs = {"GameMode", "Mode", "CurrentMode", "MatchType", "RoundType", "QueueType"}
+    local function modeFrom(parent)
+        if not parent then
+            return nil
+        end
+        for _, a in ipairs(attrs) do
+            local v = parent:GetAttribute(a)
+            if v then
+                return tostring(v):lower()
+            end
+        end
+        return nil
+    end
+
+    local mode = modeFrom(LocalPlayer)
+    if not mode then
+        local rs = game:GetService("ReplicatedStorage")
+        mode = modeFrom(rs:FindFirstChild("GameValues"))
+            or modeFrom(rs:FindFirstChild("Values"))
+            or modeFrom(rs:FindFirstChild("State"))
+    end
+
+    if mode then
+        if mode:find("2v2", 1, true) or mode:find("3v3", 1, true) or mode:find("4v4", 1, true) then
+            return false
+        end
+        if mode:find("1v1", 1, true) or mode:find("1 v 1", 1, true) or mode == "duel" then
+            return true
+        end
+    end
+
+    if not hasRealTeamSplit() and #Players:GetPlayers() <= 2 then
+        return true
+    end
+
+    return false
+end
+
+local function isIgnorableTeamAttribute(value)
+    if value == nil or value == "" then
+        return true
+    end
+    local lowered = tostring(value):lower()
+    if lowered == "none" or lowered == "neutral" or lowered == "ffa" or lowered == "solo" then
+        return true
+    end
+    local num = tonumber(value)
+    return num == -1
+end
+
+local function getPlayerTeamFolder(player)
+    local character = player.Character
+    if not character or not character:IsA("Model") then
+        character = workspace:FindFirstChild(player.Name)
+    end
+    if not character or not character:IsA("Model") then
+        return nil
+    end
+
+    local current = character.Parent
+    while current and current ~= workspace do
+        local name = current.Name:lower()
+        if NON_TEAM_FOLDER_NAMES[name] then
+            return nil
+        end
+        if current:IsA("Folder") or current:IsA("Model") then
+            for _, keyword in ipairs(TEAM_FOLDER_KEYWORDS) do
+                if name:find(keyword, 1, true) then
+                    return current
+                end
+            end
+            if current.Parent and current.Parent.Name:lower():find("team", 1, true) then
+                return current
+            end
+        end
+        current = current.Parent
+    end
+
+    return nil
+end
+
+local function getSharedTeamKey(player)
+    if player.Team then
+        return "roblox_team:" .. player.Team.Name
+    end
+
+    local attr = getAttributeTeam(player)
+    if attr and not isIgnorableTeamAttribute(attr) then
+        return "attr:" .. tostring(attr):lower()
+    end
+
+    local val = getValueTeam(player)
+    if val and not isIgnorableTeamAttribute(val) then
+        return "val:" .. tostring(val):lower()
+    end
+
+    local folder = getPlayerTeamFolder(player)
+    if folder then
+        return "folder:" .. folder:GetFullName()
+    end
+
+    return nil
+end
+
+local function isSameTeam(player)
+    if not Config.TeamCheck then
+        return false
+    end
+
+    if player == LocalPlayer then
+        return true
+    end
+
+    if isMurderDuels1v1() or not hasRealTeamSplit() then
+        return false
+    end
+
+    if LocalPlayer.Team and player.Team and LocalPlayer.Team == player.Team then
+        return true
+    end
+
+    local myKey = getSharedTeamKey(LocalPlayer)
+    local theirKey = getSharedTeamKey(player)
+    if myKey and theirKey and myKey == theirKey then
+        return true
+    end
+
+    local myColor = LocalPlayer.TeamColor
+    local theirColor = player.TeamColor
+    if myColor and theirColor
+        and not isNeutralTeamColor(myColor)
+        and not isNeutralTeamColor(theirColor)
+        and myColor == theirColor then
+        return true
+    end
+
+    local myCharacter = LocalPlayer.Character or workspace:FindFirstChild(LocalPlayer.Name)
+    local theirCharacter = player.Character or workspace:FindFirstChild(player.Name)
+    if myCharacter and theirCharacter then
+        local myParent = myCharacter.Parent
+        local theirParent = theirCharacter.Parent
+        if myParent and theirParent and myParent == theirParent and isTeamFolder(myParent) then
+            return true
+        end
+    end
+
+    return false
+end
+
+local function shouldShowInPlayerList(player)
+    if player == LocalPlayer then
+        return false
+    end
+    if Config.TeamCheck and isSameTeam(player) then
+        return false
+    end
+    return true
+end
+
+local function getPlayerCharacter(player)
+    local c = player.Character
+    if c and isAlive(c) then return c end
+    local byName = workspace:FindFirstChild(player.Name)
+    if byName and byName:IsA("Model") and isAlive(byName) then return byName end
+    return c
+end
+
+local function getTargetPart(character)
+    if not character then return nil end
+    local direct = character:FindFirstChild(Config.TargetPart)
+    if direct and direct:IsA("BasePart") then return direct end
+    for _, n in ipairs(FPS_HEAD_NAMES) do
+        local p = character:FindFirstChild(n, true)
+        if p and p:IsA("BasePart") then return p end
+    end
+    return character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("UpperTorso")
+end
+
+local function getTargetPosition(part)
+    local pos = part.Position
+    if Config.TargetPart == "Head" then pos = pos + Vector3.new(0, 0.1, 0) end
+    return pos
+end
+
+local function isFirstPerson()
+    local char = LocalPlayer.Character
+    if not char then return true end
+    local head = char:FindFirstChild("Head")
+    if not head then return true end
+    return (Camera.CFrame.Position - head.Position).Magnitude < 2.5
+end
+
+local function isMouseLocked()
+    return UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter
+        or UserInputService.MouseBehavior == Enum.MouseBehavior.LockCurrentPosition
+end
+
+local function getAimPoint()
+    if not Camera then return Vector2.new(0, 0) end
+    local vp = Camera.ViewportSize
+    if isFPSGame() or isMouseLocked() or isFirstPerson() then
+        return Vector2.new(vp.X / 2, vp.Y / 2)
+    end
+    local m = UserInputService:GetMouseLocation()
+    local inset = game:GetService("GuiService"):GetGuiInset()
+    return Vector2.new(m.X, m.Y - inset.Y)
+end
+
+local function getFOVRadius()
+    return Config.FOVCircle and Config.FOVRadius or math.huge
+end
+
+local function isInsideFOV(screenPos)
+    if screenPos.Z <= 0 then return false end
+    local c = getAimPoint()
+    return (Vector2.new(screenPos.X, screenPos.Y) - c).Magnitude <= getFOVRadius()
+end
+
+local function isVisible(origin, targetPart)
+    if not Config.WallCheck or Config.Wallbang then return true end
+    local dir = getTargetPosition(targetPart) - origin
+    local dist = dir.Magnitude
+    if dist <= 0 then return true end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {LocalPlayer.Character, targetPart.Parent}
+    params.IgnoreWater = true
+    return workspace:Raycast(origin, dir.Unit * dist, params) == nil
+end
+
+local function isEnemyCharacter(character)
+    if not character or not character:IsA("Model") or not isAlive(character) then return false end
+    if character == LocalPlayer.Character then return false end
+    local plr = Players:GetPlayerFromCharacter(character)
+    return plr and plr ~= LocalPlayer and not isSameTeam(plr)
+end
+
+local function considerEnemy(character, fovCenter, bestPart, bestDist)
+    if not isEnemyCharacter(character) then return bestPart, bestDist end
+    local part = getTargetPart(character)
+    if not part then return bestPart, bestDist end
+    local sp = Camera:WorldToViewportPoint(getTargetPosition(part))
+    if not isInsideFOV(sp) or not isVisible(Camera.CFrame.Position, part) then return bestPart, bestDist end
+    local d = (Vector2.new(sp.X, sp.Y) - fovCenter).Magnitude
+    if d < bestDist then return part, d end
+    return bestPart, bestDist
+end
+
+local function searchClosestTarget()
+    local best, dist = nil, math.huge
+    local center = getAimPoint()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            best, dist = considerEnemy(getPlayerCharacter(plr), center, best, dist)
+        end
+    end
+    return best
+end
+
+local getWallbangAimPart
+
+local function getClosestTarget()
+    if Config.Wallbang then
+        local part = getWallbangAimPart()
+        if part then
+            local char = part:FindFirstAncestorWhichIsA("Model")
+            if char and isEnemyCharacter(char) then
+                lockedTarget = part
+                return part
+            end
+        end
+        lockedTarget = nil
+        return nil
+    end
+
+    if lockedTarget and lockedTarget.Parent then
+        local char = lockedTarget:FindFirstAncestorWhichIsA("Model")
+        if char and isEnemyCharacter(char) then
+            local sp = Camera:WorldToViewportPoint(getTargetPosition(lockedTarget))
+            if isInsideFOV(sp) and isVisible(Camera.CFrame.Position, lockedTarget) then
+                return lockedTarget
+            end
+        end
+    end
+    lockedTarget = searchClosestTarget()
+    return lockedTarget
+end
+
+local function aimWithCamera(part)
+    local cam = workspace.CurrentCamera
+    if not cam or not part then return end
+
+    Camera = cam
+    local targetPos = getTargetPosition(part)
+    local goal = CFrame.new(cam.CFrame.Position, targetPos)
+    local alpha = math.clamp(1 / math.max(Config.Smoothness, 1), 0.12, 0.95)
+
+    if isFPSGame() or isMurderDuels() then
+        alpha = math.clamp(alpha * 1.35, 0.25, 1)
+    end
+
+    cam.CFrame = cam.CFrame:Lerp(goal, alpha)
+end
+
+local function aimWithMouse(part)
+    local fn = resolveMouseMove()
+    if not fn then return false end
+    local sp = Camera:WorldToViewportPoint(getTargetPosition(part))
+    if sp.Z <= 0 then return false end
+    local o = getAimPoint()
+    local rx, ry = sp.X - o.X, sp.Y - o.Y
+    local alpha = math.clamp(1 / math.max(Config.Smoothness, 1), 0.15, 0.95)
+    local dx, dy = rx * alpha, ry * alpha
+    if math.abs(dx) < 1 and math.abs(rx) >= 2 then dx = rx > 0 and 1 or -1 end
+    if math.abs(dy) < 1 and math.abs(ry) >= 2 then dy = ry > 0 and 1 or -1 end
+    pcall(fn, math.round(dx), math.round(dy))
+    return true
+end
+
+local function aimAt(part)
+    aimWithCamera(part)
+    aimWithMouse(part)
+end
+
+local function isAimHeld()
+    if not aimbotEnabled then return false end
+    return UserInputService:IsMouseButtonPressed(Config.AimKey) or aiming
+end
+
+local function runAimbot()
+    if not scriptActive or not isAimHeld() then
+        lockedTarget = nil
+        return false
+    end
+    Camera = workspace.CurrentCamera
+    if not Camera or not LocalPlayer.Character or not isAlive(LocalPlayer.Character) then return false end
+    local t = getClosestTarget()
+    if t then
+        pcall(aimAt, t)
+        return true
+    end
+    return false
+end
+
+local function applyMurderDuelsDefaults()
+    if not isMurderDuels() then return end
+    Config.TeamCheck = true
+    if Config.FOVRadius < 220 then
+        Config.FOVRadius = 280
+    end
+end
+
+local FAST_BOX_PART_NAMES = {
+    "Head", "HumanoidRootPart", "UpperTorso", "LowerTorso", "Torso",
+    "LeftUpperArm", "RightUpperArm", "LeftUpperLeg", "RightUpperLeg",
+}
+
+local function getCachedBodyParts(character)
+    local cached = characterPartCache[character]
+    if cached then
+        return cached
+    end
+
+    local parts = {}
+    for _, name in ipairs(FAST_BOX_PART_NAMES) do
+        local part = character:FindFirstChild(name)
+        if part and part:IsA("BasePart") then
+            parts[#parts + 1] = part
+        end
+    end
+    if #parts == 0 then
+        local root = character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Torso")
+        if root then
+            parts[1] = root
+        end
+    end
+
+    characterPartCache[character] = parts
+    return parts
+end
+
+local function clearCharacterPartCache(character)
+    if character then
+        characterPartCache[character] = nil
+    end
+end
+
+local function isCharacterOnScreen(character)
+    local root = character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Torso")
+    if not root then
+        return true
+    end
+    local sp = Camera:WorldToViewportPoint(root.Position)
+    if sp.Z <= 0 then
+        return false
+    end
+    local vp = Camera.ViewportSize
+    local margin = 100
+    return sp.X >= -margin and sp.X <= vp.X + margin and sp.Y >= -margin and sp.Y <= vp.Y + margin
+end
+
+-- // ESP // --
+
+local function isBodyPart(part)
+    if not part:IsA("BasePart") then return false end
+    if part:FindFirstAncestorWhichIsA("Accessory") or part:FindFirstAncestorWhichIsA("Tool") then return false end
+    if part.Name == "Handle" then return false end
+    return CORE_BODY_PARTS[part.Name] == true
+end
+
+local function getFullBodyScreenBox(character)
+    local minX, minY, maxX, maxY = {math.huge}, {math.huge}, {-math.huge}, {-math.huge}
+    local vis = {false}
+    local function proj(worldPos)
+        local sp = Camera:WorldToViewportPoint(worldPos)
+        if sp.Z > 0 then
+            vis[1] = true
+            minX[1] = math.min(minX[1], sp.X) minY[1] = math.min(minY[1], sp.Y)
+            maxX[1] = math.max(maxX[1], sp.X) maxY[1] = math.max(maxY[1], sp.Y)
+        end
+    end
+    for _, part in ipairs(getCachedBodyParts(character)) do
+        local hs = part.Size / 2
+        for _, off in ipairs(BOUNDING_OFFSETS) do
+            proj((part.CFrame * CFrame.new(hs * off)).Position)
+        end
+    end
+    if not vis[1] then return nil end
+    return minX[1], minY[1], maxX[1] - minX[1], maxY[1] - minY[1]
+end
+
+local function hideESP(esp)
+    for _, line in ipairs(esp.corners) do
+        line.Visible = false
+    end
+    esp.tracer.Visible = false
+    esp.healthBg.Visible = false
+    esp.healthFill.Visible = false
+    esp.name.Visible = false
+    esp.distance.Visible = false
+end
+
+local function drawCornerBrackets(esp, x, y, w, h)
+    local len = math.clamp(math.floor(math.min(w, h) * 0.28), 10, 28)
+    local color = Config.ESPColor
+    local thick = Config.ESPThickness
+    local function setLine(line, from, to)
+        line.From = from
+        line.To = to
+        line.Color = color
+        line.Thickness = thick
+        line.Visible = true
+    end
+    local c = esp.corners
+    setLine(c[1], Vector2.new(x, y), Vector2.new(x + len, y))
+    setLine(c[2], Vector2.new(x, y), Vector2.new(x, y + len))
+    setLine(c[3], Vector2.new(x + w, y), Vector2.new(x + w - len, y))
+    setLine(c[4], Vector2.new(x + w, y), Vector2.new(x + w, y + len))
+    setLine(c[5], Vector2.new(x, y + h), Vector2.new(x + len, y + h))
+    setLine(c[6], Vector2.new(x, y + h), Vector2.new(x, y + h - len))
+    setLine(c[7], Vector2.new(x + w, y + h), Vector2.new(x + w - len, y + h))
+    setLine(c[8], Vector2.new(x + w, y + h), Vector2.new(x + w, y + h - len))
+end
+
+local function drawESP(character, esp, player)
+    if not character or not isAlive(character) then hideESP(esp) return end
+    if not isCharacterOnScreen(character) then hideESP(esp) return end
+    local x, y, w, h = getFullBodyScreenBox(character)
+    if not x then hideESP(esp) return end
+
+    drawCornerBrackets(esp, x, y, w, h)
+
+    if Config.TracerESP then
+        local root = character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Torso")
+        local footY = y + h
+        if root then
+            local sp = Camera:WorldToViewportPoint(root.Position)
+            if sp.Z > 0 then footY = sp.Y end
+        end
+        local vp = Camera.ViewportSize
+        esp.tracer.From = Vector2.new(vp.X * 0.5, vp.Y)
+        esp.tracer.To = Vector2.new(x + w * 0.5, footY)
+        esp.tracer.Color = Config.TracerColor
+        esp.tracer.Thickness = math.max(1, Config.ESPThickness - 0.25)
+        esp.tracer.Visible = true
+    else
+        esp.tracer.Visible = false
+    end
+
+    if Config.NameESP and player then
+        esp.name.Text = player.DisplayName
+        esp.name.Position = Vector2.new(x + w * 0.5, y - 16)
+        esp.name.Visible = true
+    else
+        esp.name.Visible = false
+    end
+
+    if Config.DistanceESP and player then
+        local root = character:FindFirstChild("HumanoidRootPart")
+        if root and LocalPlayer.Character then
+            local myRoot = LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            if myRoot then
+                local dist = math.floor((root.Position - myRoot.Position).Magnitude + 0.5)
+                esp.distance.Text = dist .. "m"
+                esp.distance.Position = Vector2.new(x + w * 0.5, y + h + 14)
+                esp.distance.Visible = true
+            else
+                esp.distance.Visible = false
+            end
+        else
+            esp.distance.Visible = false
+        end
+    else
+        esp.distance.Visible = false
+    end
+
+    if Config.HealthESP then
+        local hum = character:FindFirstChildOfClass("Humanoid")
+        if hum then
+            local barW = math.max(math.floor(w), 28)
+            local barH = 3
+            local barX = math.floor(x + (w - barW) * 0.5)
+            local barY = math.floor(y + h + 4)
+            local ratio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+            esp.healthBg.Position = Vector2.new(barX, barY)
+            esp.healthBg.Size = Vector2.new(barW, barH)
+            esp.healthBg.Visible = true
+            esp.healthFill.Position = Vector2.new(barX, barY)
+            esp.healthFill.Size = Vector2.new(math.floor(barW * ratio), barH)
+            esp.healthFill.Color = Color3.fromRGB(255 - math.floor(ratio * 180), math.floor(80 + ratio * 175), 70)
+            esp.healthFill.Visible = ratio > 0
+        else
+            esp.healthBg.Visible = false
+            esp.healthFill.Visible = false
+        end
+    else
+        esp.healthBg.Visible = false
+        esp.healthFill.Visible = false
+    end
+end
+
+local function removePlayerESP(player)
+    local esp = espObjects[player]
+    if not esp then return end
+    for _, line in ipairs(esp.corners) do
+        removeDrawing(line)
+    end
+    removeDrawing(esp.tracer)
+    removeDrawing(esp.healthBg)
+    removeDrawing(esp.healthFill)
+    removeDrawing(esp.name)
+    removeDrawing(esp.distance)
+    espObjects[player] = nil
+end
+
+local function createPlayerESP(player)
+    if player == LocalPlayer or espObjects[player] or not Drawing then return end
+    local corners = {}
+    for i = 1, 8 do
+        local line = newDrawing("Line")
+        if not line then return end
+        line.Visible = false
+        corners[i] = line
+    end
+    local tracer = newDrawing("Line")
+    local healthBg = newDrawing("Square")
+    local healthFill = newDrawing("Square")
+    local name = newDrawing("Text")
+    local distance = newDrawing("Text")
+    if not (tracer and healthBg and healthFill and name and distance) then return end
+
+    healthBg.Filled = true
+    healthBg.Thickness = 0
+    healthBg.Color = Color3.fromRGB(30, 32, 38)
+    healthBg.Transparency = 0.35
+    healthBg.Visible = false
+
+    healthFill.Filled = true
+    healthFill.Thickness = 0
+    healthFill.Visible = false
+
+    name.Font = 2
+    name.Size = 13
+    name.Color = Config.ESPColor
+    name.Outline = true
+    name.Center = true
+    name.Visible = false
+
+    distance.Font = 2
+    distance.Size = 11
+    distance.Color = Color3.fromRGB(170, 175, 185)
+    distance.Outline = true
+    distance.Center = true
+    distance.Visible = false
+
+    tracer.Visible = false
+
+    espObjects[player] = {
+        corners = corners,
+        tracer = tracer,
+        healthBg = healthBg,
+        healthFill = healthFill,
+        name = name,
+        distance = distance,
+    }
+
+    local function onCharacter(char)
+        clearCharacterPartCache(char)
+    end
+    if player.Character then
+        onCharacter(player.Character)
+    end
+    track(player.CharacterAdded:Connect(onCharacter))
+end
+
+local function updateESP()
+    if not espEnabled or not Config.ESP then return end
+    local now = tick()
+    if now - lastEspUpdate < ESP_UPDATE_INTERVAL then return end
+    lastEspUpdate = now
+
+    Camera = workspace.CurrentCamera
+    if not Camera then return end
+    for plr, esp in pairs(espObjects) do
+        if plr.Parent then
+            if isSameTeam(plr) then hideESP(esp) else drawESP(getPlayerCharacter(plr), esp, plr) end
+        else removePlayerESP(plr) end
+    end
+end
+
+-- // FOV // --
+
+local function destroyFOV()
+    removeDrawing(fovCircle) fovCircle = nil
+    if fovRing then
+        fovRing:Destroy()
+        fovRing = nil
+        fovStroke = nil
+    end
+end
+
+local function ensureFOV()
+    if fovCircle or fovRing then return end
+    if Drawing then
+        fovCircle = newDrawing("Circle")
+        if fovCircle then
+            fovCircle.Filled = false
+            fovCircle.NumSides = 64
+            fovCircle.Thickness = Config.FOVThickness
+            fovCircle.Color = Color3.fromRGB(230, 57, 70) fovCircle.Visible = false
+            return
+        end
+    end
+    local parent = getNotifyParent()
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "XyloAimbotFOV"
+    sg.ResetOnSpawn = false
+    sg.DisplayOrder = 9998
+    sg.IgnoreGuiInset = true
+    sg.Parent = parent
+    protectGui(sg)
+    fovRing = Instance.new("Frame", sg)
+    fovRing.BackgroundTransparency = 1
+    fovRing.AnchorPoint = Vector2.new(0.5, 0.5)
+    Instance.new("UICorner", fovRing).CornerRadius = UDim.new(1, 0)
+    fovStroke = Instance.new("UIStroke", fovRing)
+    fovStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    fovStroke.Thickness = Config.FOVThickness
+end
+
+local function updateFOV(hasTarget)
+    if not Config.FOVCircle then
+        if fovCircle then fovCircle.Visible = false end
+        if fovRing then fovRing.Visible = false end
+        return
+    end
+    ensureFOV()
+    local c = getAimPoint()
+    local col = hasTarget and Color3.fromRGB(230, 57, 70) or Color3.fromRGB(180, 185, 195)
+    if fovCircle then
+        fovCircle.Position = c
+        fovCircle.Radius = Config.FOVRadius
+        fovCircle.Color = col
+        fovCircle.Visible = true
+    end
+    if fovRing then
+        fovRing.Position = UDim2.fromOffset(c.X, c.Y)
+        fovRing.Size = UDim2.fromOffset(Config.FOVRadius * 2, Config.FOVRadius * 2)
+        fovStroke.Color = col
+        fovRing.Visible = true
+    end
+end
+
+-- // Wallbang // --
+
+local function isPlayerCharacterPart(part)
+    if not part or not part:IsA("BasePart") then return false end
+    local model = part:FindFirstAncestorWhichIsA("Model")
+    if not model or not model:FindFirstChildOfClass("Humanoid") then return false end
+    return Players:GetPlayerFromCharacter(model) ~= nil
+end
+
+local function refreshEnemyHitParts()
+    local now = tick()
+    if now - wallbangHooks.lastPartScan < 0.15 and #wallbangHooks.enemyParts > 0 then
+        return wallbangHooks.enemyParts
+    end
+
+    table.clear(wallbangHooks.enemyParts)
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and not isSameTeam(player) then
+            local character = getPlayerCharacter(player)
+            if character and isAlive(character) then
+                for _, descendant in ipairs(character:GetDescendants()) do
+                    if descendant:IsA("BasePart") then
+                        table.insert(wallbangHooks.enemyParts, descendant)
+                    end
+                end
+            end
+        end
+    end
+
+    wallbangHooks.lastPartScan = now
+    return wallbangHooks.enemyParts
+end
+
+getWallbangAimPart = function()
+    local cam = workspace.CurrentCamera
+    if not cam then return searchClosestTarget() end
+
+    local parts = refreshEnemyHitParts()
+    if #parts > 0 then
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Include
+        params.FilterDescendantsInstances = parts
+        params.IgnoreWater = true
+
+        wallbangHooks.bypass = true
+        local hit = workspace:Raycast(cam.CFrame.Position, cam.CFrame.LookVector * 2500, params)
+        wallbangHooks.bypass = false
+
+        if hit and hit.Instance then
+            return hit.Instance
+        end
+    end
+
+    if isFPSGame() then
+        local crosshairTarget = lockedTarget or searchClosestTarget()
+        if crosshairTarget and crosshairTarget:IsA("BasePart") then
+            return crosshairTarget
+        end
+    end
+
+    return searchClosestTarget()
+end
+
+local function isShootRemote(remote)
+    if not remote then return false end
+    if not remote:IsA("RemoteEvent") and not remote:IsA("UnreliableRemoteEvent") and not remote:IsA("RemoteFunction") then
+        return false
+    end
+    local name = remote.Name:lower()
+    for _, keyword in ipairs(SHOOT_REMOTE_KEYWORDS) do
+        if name:find(keyword, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function remoteLooksLikeShot(args)
+    local hasPart = false
+    local hasVector = false
+    for _, arg in ipairs(args) do
+        if typeof(arg) == "Instance" and arg:IsA("BasePart") then
+            hasPart = true
+        end
+        if typeof(arg) == "Vector3" then
+            hasVector = true
+        end
+    end
+    return hasPart and hasVector
+end
+
+local function shouldHookShootRemote(remote, args)
+    if isShootRemote(remote) then
+        return true
+    end
+    return remoteLooksLikeShot(args)
+end
+
+local function mutateShootRemoteArgs(args)
+    local targetPart = getWallbangAimPart()
+    if not targetPart then return args, false end
+
+    local hitPos = getTargetPosition(targetPart)
+    local newArgs = {}
+    for i, arg in ipairs(args) do
+        newArgs[i] = arg
+    end
+    local changed = false
+    local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+
+    for index, arg in ipairs(newArgs) do
+        if typeof(arg) == "Instance" and arg:IsA("BasePart") then
+            if arg ~= targetPart and (not isPlayerCharacterPart(arg) or isEnemyCharacter(arg:FindFirstAncestorWhichIsA("Model"))) then
+                newArgs[index] = targetPart
+                changed = true
+            end
+        elseif typeof(arg) == "Vector3" and myRoot then
+            if (arg - myRoot.Position).Magnitude > 6 then
+                newArgs[index] = hitPos
+                changed = true
+            end
+        elseif typeof(arg) == "CFrame" then
+            newArgs[index] = CFrame.new(hitPos)
+            changed = true
+        end
+    end
+
+    return newArgs, changed
+end
+
+local function callOriginal(self, ...)
+    if not wallbangHooks.oldNamecall then
+        return nil
+    end
+    wallbangHooks.bypass = true
+    local results = {wallbangHooks.oldNamecall(self, ...)}
+    wallbangHooks.bypass = false
+    return unpack(results)
+end
+
+local function wallbangRaycast(origin, direction, params)
+    local parts = refreshEnemyHitParts()
+    if #parts == 0 then
+        return callOriginal(workspace, origin, direction, params)
+    end
+
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Include
+    rayParams.FilterDescendantsInstances = parts
+    rayParams.IgnoreWater = true
+
+    local dist = direction.Magnitude
+    if dist <= 0 then
+        dist = 2500
+    end
+
+    local hit = callOriginal(workspace, origin, direction.Unit * dist, rayParams)
+    if hit then
+        return hit
+    end
+
+    return callOriginal(workspace, origin, direction, params)
+end
+
+local function wallbangSpherecast(origin, radius, direction, params)
+    local parts = refreshEnemyHitParts()
+    if #parts == 0 then
+        return callOriginal(workspace, origin, radius, direction, params)
+    end
+
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Include
+    rayParams.FilterDescendantsInstances = parts
+    rayParams.IgnoreWater = true
+
+    local dist = direction.Magnitude
+    if dist <= 0 then
+        dist = 2500
+    end
+
+    local hit = callOriginal(workspace, origin, radius, direction.Unit * dist, rayParams)
+    if hit then
+        return hit
+    end
+
+    return callOriginal(workspace, origin, radius, direction, params)
+end
+
+local function wallbangFindPartOnRay(origin, direction, ignoreList)
+    local parts = refreshEnemyHitParts()
+    if #parts == 0 then
+        return callOriginal(workspace, origin, direction, ignoreList or {})
+    end
+
+    local dist = direction.Magnitude
+    if dist <= 0 then
+        dist = 2500
+    end
+
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Include
+    rayParams.FilterDescendantsInstances = parts
+    rayParams.IgnoreWater = true
+
+    local hit = callOriginal(workspace, origin, direction.Unit * dist, rayParams)
+    if hit then
+        return hit.Instance, hit.Position, hit.Normal, hit.Material
+    end
+
+    return callOriginal(workspace, origin, direction, ignoreList or {})
+end
+
+local function handleWallbangNamecall(self, ...)
+    if wallbangHooks.bypass or not Config.Wallbang then
+        return wallbangHooks.oldNamecall(self, ...)
+    end
+
+    local method = getnamecallmethod()
+    local args = {...}
+
+    if Config.WallbangRemoteHook and REMOTE_METHODS[method] then
+        if shouldHookShootRemote(self, args) then
+            local newArgs, changed = mutateShootRemoteArgs(args)
+            if changed then
+                return wallbangHooks.oldNamecall(self, unpack(newArgs, 1, #args))
+            end
+        end
+        return wallbangHooks.oldNamecall(self, ...)
+    end
+
+    if RAYCAST_METHODS[method] and (self == workspace or (typeof(self) == "Instance" and self:IsA("Workspace"))) then
+        if method == "Raycast" then
+            return wallbangRaycast(args[1], args[2], args[3])
+        end
+        if method == "Spherecast" then
+            return wallbangSpherecast(args[1], args[2], args[3], args[4])
+        end
+        if method == "Blockcast" then
+            local parts = refreshEnemyHitParts()
+            if #parts > 0 then
+                local rayParams = RaycastParams.new()
+                rayParams.FilterType = Enum.RaycastFilterType.Include
+                rayParams.FilterDescendantsInstances = parts
+                rayParams.IgnoreWater = true
+                local hit = callOriginal(workspace, args[1], args[2], args[3], rayParams)
+                if hit then return hit end
+            end
+        end
+        if method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRay" then
+            return wallbangFindPartOnRay(args[1], args[2], args[3])
+        end
+    end
+
+    return wallbangHooks.oldNamecall(self, ...)
+end
+
+local function installWallbangHooks()
+    if wallbangHooks.installed or not Config.Wallbang then return end
+    if not (hookmetamethod and getnamecallmethod) then return end
+
+    installACBypass()
+
+    wallbangHooks.namecallHandler = wrapClosure(handleWallbangNamecall)
+    wallbangHooks.oldNamecall = hookmetamethod(game, "__namecall", wallbangHooks.namecallHandler)
+    wallbangHooks.installed = wallbangHooks.oldNamecall ~= nil
+end
+
+local function removeWallbangHooks()
+    if wallbangHooks.oldNamecall and hookmetamethod then
+        pcall(function()
+            hookmetamethod(game, "__namecall", wallbangHooks.oldNamecall)
+        end)
+    end
+
+    wallbangHooks.installed = false
+    wallbangHooks.oldNamecall = nil
+    wallbangHooks.namecallHandler = nil
+end
+
+local function setWallbang(enabled, force)
+    if not enabled and not Config.Wallbang then return end
+
+    if not enabled then
+        Config.Wallbang = false
+        removeWallbangHooks()
+        showNotification("Wallbang OFF")
+        return
+    end
+
+    Config.Wallbang = true
+    Config.WallCheck = false
+
+    installACBypass()
+    installWallbangHooks()
+    if wallbangHooks.installed then
+        local mode = Config.WallbangRemoteHook and "Ray + Remote" or "Ray only"
+        if isMurderDuels() then
+            showNotification("Wallbang ON | MD " .. mode)
+        else
+            showNotification("Wallbang ON | " .. mode)
+        end
+    else
+        Config.Wallbang = false
+        showNotification("Wallbang failed | No hook API")
+    end
+end
+
+-- // Config // --
+
+local function saveConfig()
+    if not writefile then
+        showNotification("No writefile")
+        return false
+    end
+    local data = {}
+    for _, k in ipairs(SAVE_KEYS) do data[k] = Config[k] end
+    data.aimbotEnabled = aimbotEnabled
+    data.espEnabled = espEnabled
+    local ok = pcall(function() writefile(CONFIG_FILE, HttpService:JSONEncode(data)) end)
+    showNotification(ok and "Config saved" or "Save failed")
+    return ok
+end
+
+local function loadConfig(silent)
+    if not (readfile and isfile and isfile(CONFIG_FILE)) then return false end
+    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CONFIG_FILE)) end)
+    if not ok or type(data) ~= "table" then return false end
+    for _, k in ipairs(SAVE_KEYS) do if data[k] ~= nil then Config[k] = data[k] end end
+    if data.aimbotEnabled ~= nil then aimbotEnabled = data.aimbotEnabled end
+    if data.espEnabled ~= nil then espEnabled = data.espEnabled end
+    if Config.ACBypass then installACBypass() end
+    if Config.Wallbang then setWallbang(true, true) end
+    if not silent then showNotification("Config loaded") end
+    if refreshMenuControls then refreshMenuControls() end
+    return true
+end
+
+local function destroyPlayerList()
+    if playerListGui then
+        playerListGui:Destroy()
+        playerListGui = nil
+        playerListScroll = nil
+        playerListLayout = nil
+    end
+    table.clear(playerListRows)
+end
+
+local function disconnectAll()
+    for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+    table.clear(connections)
+    table.clear(characterPartCache)
+    destroyFOV()
+    lockedTarget = nil
+    if destroyMenu then destroyMenu() end
+    destroyPlayerList()
+end
+
+local function unloadScript()
+    if not scriptActive then return end
+    scriptActive = false
+    getgenv().UniversalCombatRunning = false
+    showNotification("Unloaded")
+    for p in pairs(espObjects) do removePlayerESP(p) end
+    disconnectAll()
+    removeWallbangHooks()
+    getgenv().UniversalCombatSource = nil
+    getgenv().UniversalCombatUnload = nil
+end
+
+-- // Menu // --
+
+local MENU_W, MENU_H = 620, 380
+local MENU_BG = Color3.fromRGB(8, 9, 12)
+local MENU_SIDEBAR = Color3.fromRGB(14, 16, 22)
+local MENU_PANEL = Color3.fromRGB(18, 20, 28)
+local MENU_ACCENT = Color3.fromRGB(230, 57, 70)
+local MENU_ACCENT2 = Color3.fromRGB(255, 140, 66)
+local MENU_TEXT = Color3.fromRGB(220, 222, 228)
+local MENU_MUTED = Color3.fromRGB(100, 104, 118)
+local MENU_ROW = Color3.fromRGB(20, 22, 30)
+
+local function removePlayerListRow(player)
+    local row = playerListRows[player]
+    if not row then return end
+    row.frame:Destroy()
+    playerListRows[player] = nil
+end
+
+local function createPlayerListRow(player)
+    if playerListRows[player] or not playerListScroll then return end
+
+    local row = Instance.new("Frame")
+    row.Name = player.Name
+    row.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+    row.BackgroundTransparency = 0.2
+    row.BorderSizePixel = 0
+    row.Size = UDim2.new(1, -2, 0, 30)
+    row.Parent = playerListScroll
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 4)
+
+    local displayLabel = Instance.new("TextLabel")
+    displayLabel.BackgroundTransparency = 1
+    displayLabel.Position = UDim2.new(0, 6, 0, 2)
+    displayLabel.Size = UDim2.new(1, -12, 0, 14)
+    displayLabel.Font = Enum.Font.GothamBold
+    displayLabel.Text = player.DisplayName
+    displayLabel.TextColor3 = MENU_TEXT
+    displayLabel.TextTransparency = 0.12
+    displayLabel.TextSize = 10
+    displayLabel.TextXAlignment = Enum.TextXAlignment.Left
+    displayLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    displayLabel.Parent = row
+
+    local infoLabel = Instance.new("TextLabel")
+    infoLabel.BackgroundTransparency = 1
+    infoLabel.Position = UDim2.new(0, 6, 0, 15)
+    infoLabel.Size = UDim2.new(1, -12, 0, 12)
+    infoLabel.Font = Enum.Font.Gotham
+    infoLabel.Text = "@" .. player.Name .. "  ·  Health:0"
+    infoLabel.TextColor3 = MENU_MUTED
+    infoLabel.TextTransparency = 0.18
+    infoLabel.TextSize = 9
+    infoLabel.TextXAlignment = Enum.TextXAlignment.Left
+    infoLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    infoLabel.Parent = row
+
+    playerListRows[player] = {
+        frame = row,
+        displayLabel = displayLabel,
+        infoLabel = infoLabel,
+    }
+end
+
+local function createPlayerList()
+    destroyPlayerList()
+
+    local parent = getNotifyParent()
+    playerListGui = Instance.new("ScreenGui")
+    playerListGui.Name = "XyloAimbotPlayerList"
+    playerListGui.ResetOnSpawn = false
+    playerListGui.DisplayOrder = 9997
+    playerListGui.Enabled = Config.PlayerList
+    playerListGui.Parent = parent
+    protectGui(playerListGui)
+
+    local panel = Instance.new("Frame")
+    panel.Name = "Panel"
+    panel.AnchorPoint = Vector2.new(0, 1)
+    panel.Position = UDim2.new(0, 12, 1, -12)
+    panel.Size = UDim2.new(0, 190, 0, 210)
+    panel.BackgroundColor3 = MENU_BG
+    panel.BackgroundTransparency = 0.18
+    panel.BorderSizePixel = 0
+    panel.Parent = playerListGui
+    Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 6)
+
+    local panelStroke = Instance.new("UIStroke")
+    panelStroke.Color = MENU_ACCENT2
+    panelStroke.Thickness = 1
+    panelStroke.Transparency = 0.65
+    panelStroke.Parent = panel
+
+    local header = Instance.new("Frame")
+    header.BackgroundColor3 = MENU_PANEL
+    header.BackgroundTransparency = 0.5
+    header.BorderSizePixel = 0
+    header.Size = UDim2.new(1, 0, 0, 22)
+    header.Parent = panel
+    Instance.new("UICorner", header).CornerRadius = UDim.new(0, 6)
+
+    local headerFix = Instance.new("Frame")
+    headerFix.BackgroundColor3 = MENU_PANEL
+    headerFix.BackgroundTransparency = 0.5
+    headerFix.BorderSizePixel = 0
+    headerFix.Position = UDim2.new(0, 0, 1, -6)
+    headerFix.Size = UDim2.new(1, 0, 0, 6)
+    headerFix.Parent = header
+
+    local headerAccent = Instance.new("Frame")
+    headerAccent.BackgroundColor3 = MENU_ACCENT
+    headerAccent.BackgroundTransparency = 0.25
+    headerAccent.BorderSizePixel = 0
+    headerAccent.Position = UDim2.new(0, 6, 0, 5)
+    headerAccent.Size = UDim2.new(0, 2, 0, 12)
+    headerAccent.Parent = header
+    Instance.new("UICorner", headerAccent).CornerRadius = UDim.new(1, 0)
+
+    local headerLabel = Instance.new("TextLabel")
+    headerLabel.BackgroundTransparency = 1
+    headerLabel.Position = UDim2.new(0, 12, 0, 0)
+    headerLabel.Size = UDim2.new(1, -16, 1, 0)
+    headerLabel.Font = Enum.Font.GothamBold
+    headerLabel.Text = "TARGETS"
+    headerLabel.TextColor3 = MENU_TEXT
+    headerLabel.TextTransparency = 0.15
+    headerLabel.TextSize = 10
+    headerLabel.TextXAlignment = Enum.TextXAlignment.Left
+    headerLabel.Parent = header
+
+    playerListScroll = Instance.new("ScrollingFrame")
+    playerListScroll.Name = "List"
+    playerListScroll.BackgroundTransparency = 1
+    playerListScroll.BorderSizePixel = 0
+    playerListScroll.Position = UDim2.new(0, 5, 0, 26)
+    playerListScroll.Size = UDim2.new(1, -10, 1, -31)
+    playerListScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+    playerListScroll.ScrollBarThickness = 2
+    playerListScroll.ScrollBarImageTransparency = 0.35
+    playerListScroll.ScrollBarImageColor3 = MENU_ACCENT
+    playerListScroll.Parent = panel
+
+    playerListLayout = Instance.new("UIListLayout")
+    playerListLayout.Padding = UDim.new(0, 4)
+    playerListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    playerListLayout.Parent = playerListScroll
+
+    track(playerListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        if playerListScroll then
+            playerListScroll.CanvasSize = UDim2.new(0, 0, 0, playerListLayout.AbsoluteContentSize.Y + 4)
+        end
+    end))
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        if shouldShowInPlayerList(player) then
+            createPlayerListRow(player)
+        end
+    end
+end
+
+local function updatePlayerList()
+    if not playerListGui then return end
+
+    playerListGui.Enabled = Config.PlayerList
+    if not Config.PlayerList then return end
+
+    local now = tick()
+    if now - lastListUpdate < LIST_UPDATE_INTERVAL then return end
+    lastListUpdate = now
+
+    local seen = {}
+    for _, player in ipairs(Players:GetPlayers()) do
+        if shouldShowInPlayerList(player) then
+            seen[player] = true
+            if not playerListRows[player] then
+                createPlayerListRow(player)
+            end
+
+            local row = playerListRows[player]
+            if row then
+                local character = getPlayerCharacter(player)
+                local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+                local alive = character and isAlive(character)
+                local health = alive and getCharacterHealth(character) or 0
+                local maxHealth = humanoid and humanoid.MaxHealth or 100
+
+                row.displayLabel.Text = player.DisplayName
+                row.infoLabel.Text = "@" .. player.Name .. "  ·  Health:" .. tostring(health)
+                row.infoLabel.TextColor3 = alive and getHealthTextColor(health, maxHealth) or MENU_MUTED
+            end
+        elseif playerListRows[player] then
+            removePlayerListRow(player)
+        end
+    end
+
+    for player in pairs(playerListRows) do
+        if not seen[player] then
+            removePlayerListRow(player)
+        end
+    end
+end
+
+local function onPlayerListAdded(player)
+    if shouldShowInPlayerList(player) then
+        createPlayerListRow(player)
+    end
+end
+
+local function addToggle(scroll, label, get, set, onChange)
+    local row = Instance.new("Frame")
+    row.BackgroundColor3 = MENU_ROW
+    row.BackgroundTransparency = 0.1
+    row.Size = UDim2.new(1, -4, 0, 32)
+    row.Parent = scroll
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
+    local lbl = Instance.new("TextLabel", row)
+    lbl.BackgroundTransparency = 1
+    lbl.Position = UDim2.new(0, 10, 0, 0)
+    lbl.Size = UDim2.new(1, -58, 1, 0)
+    lbl.Font = Enum.Font.Gotham
+    lbl.Text = label
+    lbl.TextColor3 = MENU_TEXT
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    local btn = Instance.new("TextButton", row)
+    btn.BackgroundColor3 = Color3.fromRGB(45, 38, 60)
+    btn.Position = UDim2.new(1, -42, 0.5, -10)
+    btn.Size = UDim2.new(0, 32, 0, 20)
+    btn.Text = ""
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
+    local knob = Instance.new("Frame", btn)
+    knob.Size = UDim2.new(0, 16, 0, 16)
+    knob.Position = UDim2.new(0, 2, 0.5, -8)
+    knob.BorderSizePixel = 0
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+    local function refresh()
+        local on = get()
+        btn.BackgroundColor3 = on and MENU_ACCENT or Color3.fromRGB(32, 34, 44)
+        knob.Position = on and UDim2.new(1, -18, 0.5, -8) or UDim2.new(0, 2, 0.5, -8)
+        knob.BackgroundColor3 = on and Color3.new(1, 1, 1) or MENU_MUTED
+    end
+    btn.MouseButton1Click:Connect(function()
+        set(not get())
+        refresh()
+        if onChange then onChange() end
+    end)
+    table.insert(menuRefreshers, refresh)
+    refresh()
+end
+
+local function addSlider(scroll, label, minV, maxV, get, set)
+    local row = Instance.new("Frame")
+    row.BackgroundColor3 = MENU_ROW
+    row.BackgroundTransparency = 0.1
+    row.Size = UDim2.new(1, -4, 0, 46)
+    row.Parent = scroll
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
+    local lbl = Instance.new("TextLabel", row)
+    lbl.BackgroundTransparency = 1
+    lbl.Position = UDim2.new(0, 10, 0, 4)
+    lbl.Size = UDim2.new(0.65, 0, 0, 16)
+    lbl.Font = Enum.Font.Gotham
+    lbl.Text = label
+    lbl.TextColor3 = MENU_TEXT
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    local val = Instance.new("TextLabel", row)
+    val.BackgroundTransparency = 1
+    val.Position = UDim2.new(0.65, 0, 0, 4)
+    val.Size = UDim2.new(0.35, -10, 0, 16)
+    val.Font = Enum.Font.GothamBold
+    val.TextColor3 = MENU_ACCENT
+    val.TextSize = 11
+    val.TextXAlignment = Enum.TextXAlignment.Right
+    local track = Instance.new("TextButton", row)
+    track.BackgroundColor3 = Color3.fromRGB(32, 34, 44)
+    track.Position = UDim2.new(0, 10, 0, 26)
+    track.Size = UDim2.new(1, -20, 0, 8)
+    track.Text = ""
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+    local fill = Instance.new("Frame", track)
+    fill.BackgroundColor3 = MENU_ACCENT
+    fill.BorderSizePixel = 0
+    fill.Size = UDim2.new(0.5, 0, 1, 0)
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+    local function refresh()
+        local v = get()
+        fill.Size = UDim2.new(math.clamp((v - minV) / math.max(maxV - minV, 1), 0, 1), 0, 1, 0)
+        val.Text = tostring(math.floor(v + 0.5))
+    end
+    track.MouseButton1Click:Connect(function()
+        local a = math.clamp((UserInputService:GetMouseLocation().X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+        set(minV + (maxV - minV) * a)
+        refresh()
+    end)
+    table.insert(menuRefreshers, refresh)
+    refresh()
+end
+
+local function addCycle(scroll, label, options, get, set)
+    local idx = 1
+    local row = Instance.new("TextButton")
+    row.BackgroundColor3 = MENU_ROW
+    row.BackgroundTransparency = 0.1
+    row.Size = UDim2.new(1, -4, 0, 32)
+    row.Text = ""
+    row.AutoButtonColor = false
+    row.Parent = scroll
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
+    local lbl = Instance.new("TextLabel", row)
+    lbl.BackgroundTransparency = 1
+    lbl.Size = UDim2.new(0.55, 0, 1, 0)
+    lbl.Position = UDim2.new(0, 10, 0, 0)
+    lbl.Font = Enum.Font.Gotham
+    lbl.Text = label
+    lbl.TextColor3 = MENU_TEXT
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    local val = Instance.new("TextLabel", row)
+    val.BackgroundTransparency = 1
+    val.Size = UDim2.new(0.45, -10, 1, 0)
+    val.Position = UDim2.new(0.55, 0, 0, 0)
+    val.Font = Enum.Font.GothamBold
+    val.TextColor3 = MENU_ACCENT
+    val.TextSize = 11
+    val.TextXAlignment = Enum.TextXAlignment.Right
+    local function refresh()
+        for i, o in ipairs(options) do
+            if o == get() then
+                idx = i
+                break
+            end
+        end
+        val.Text = tostring(get())
+    end
+    row.MouseButton1Click:Connect(function()
+        idx = idx % #options + 1
+        set(options[idx])
+        refresh()
+    end)
+    table.insert(menuRefreshers, refresh)
+    refresh()
+end
+
+local function addButton(scroll, text, color, cb)
+    local b = Instance.new("TextButton")
+    b.BackgroundColor3 = color or MENU_ROW
+    b.BackgroundTransparency = 0.05
+    b.Size = UDim2.new(1, -4, 0, 32)
+    b.Font = Enum.Font.GothamBold
+    b.Text = text
+    b.TextColor3 = MENU_TEXT
+    b.TextSize = 12
+    b.AutoButtonColor = false
+    b.Parent = scroll
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+    b.MouseButton1Click:Connect(cb)
+end
+
+local function attachMenuDrag(handle, frame)
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            menuDrag.active = true
+            menuDrag.start = input.Position
+            menuDrag.origin = frame.Position
+        end
+    end)
+
+    track(UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            menuDrag.active = false
+        end
+    end))
+
+    track(UserInputService.InputChanged:Connect(function(input)
+        if menuDrag.active and input.UserInputType == Enum.UserInputType.MouseMovement and menuDrag.origin then
+            local delta = input.Position - menuDrag.start
+            frame.Position = UDim2.new(
+                menuDrag.origin.X.Scale,
+                menuDrag.origin.X.Offset + delta.X,
+                menuDrag.origin.Y.Scale,
+                menuDrag.origin.Y.Offset + delta.Y
+            )
+        end
+    end))
+end
+
+local function createMenu()
+    if menuGui then menuGui:Destroy() end
+    table.clear(menuRefreshers)
+    local parent = getNotifyParent()
+    menuGui = Instance.new("ScreenGui")
+    menuGui.Name = "XyloAimbotMenu"
+    menuGui.ResetOnSpawn = false
+    menuGui.Enabled = false
+    menuGui.DisplayOrder = 10001
+    menuGui.Parent = parent
+    protectGui(menuGui)
+
+    local shadow = Instance.new("Frame")
+    shadow.AnchorPoint = Vector2.new(0.5, 0.5)
+    shadow.Position = UDim2.new(0.5, 0, 0.5, 6)
+    shadow.Size = UDim2.new(0, MENU_W + 12, 0, MENU_H + 12)
+    shadow.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    shadow.BackgroundTransparency = 0.5
+    shadow.BorderSizePixel = 0
+    shadow.Parent = menuGui
+    Instance.new("UICorner", shadow).CornerRadius = UDim.new(0, 14)
+
+    menuMain = Instance.new("Frame")
+    menuMain.Name = "Main"
+    menuMain.AnchorPoint = Vector2.new(0.5, 0.5)
+    menuMain.Position = UDim2.new(0.5, 0, 0.5, 0)
+    menuMain.Size = UDim2.new(0, MENU_W, 0, 0)
+    menuMain.BackgroundColor3 = MENU_BG
+    menuMain.BackgroundTransparency = 0.04
+    menuMain.ClipsDescendants = true
+    menuMain.BorderSizePixel = 0
+    menuMain.Parent = menuGui
+    Instance.new("UICorner", menuMain).CornerRadius = UDim.new(0, 12)
+    local stroke = Instance.new("UIStroke", menuMain)
+    stroke.Color = MENU_ACCENT
+    stroke.Thickness = 1.2
+    stroke.Transparency = 0.4
+
+    local titleBar = Instance.new("Frame", menuMain)
+    titleBar.Name = "TitleBar"
+    titleBar.BackgroundColor3 = MENU_PANEL
+    titleBar.Size = UDim2.new(1, 0, 0, 40)
+    titleBar.BorderSizePixel = 0
+    Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 12)
+    local titleFix = Instance.new("Frame", titleBar)
+    titleFix.BackgroundColor3 = MENU_PANEL
+    titleFix.BorderSizePixel = 0
+    titleFix.Position = UDim2.new(0, 0, 1, -8)
+    titleFix.Size = UDim2.new(1, 0, 0, 8)
+
+    local brandMark = Instance.new("Frame", titleBar)
+    brandMark.BackgroundColor3 = MENU_ACCENT
+    brandMark.BorderSizePixel = 0
+    brandMark.Position = UDim2.new(0, 14, 0, 10)
+    brandMark.Size = UDim2.new(0, 4, 0, 20)
+    brandMark.Parent = titleBar
+    Instance.new("UICorner", brandMark).CornerRadius = UDim.new(1, 0)
+
+    local title = Instance.new("TextLabel", titleBar)
+    title.BackgroundTransparency = 1
+    title.Position = UDim2.new(0, 24, 0, 6)
+    title.Size = UDim2.new(0.55, 0, 0, 18)
+    title.Font = Enum.Font.GothamBlack
+    title.Text = "AIMBOT"
+    title.TextColor3 = MENU_TEXT
+    title.TextSize = 15
+    title.TextXAlignment = Enum.TextXAlignment.Left
+
+    local sub = Instance.new("TextLabel", titleBar)
+    sub.BackgroundTransparency = 1
+    sub.Position = UDim2.new(0, 24, 0, 22)
+    sub.Size = UDim2.new(0.7, 0, 0, 14)
+    sub.Font = Enum.Font.Gotham
+    sub.Text = "by Xylo's Marketplace"
+    sub.TextColor3 = MENU_ACCENT2
+    sub.TextSize = 10
+    sub.TextXAlignment = Enum.TextXAlignment.Left
+
+    local statusPill = Instance.new("Frame", titleBar)
+    statusPill.AnchorPoint = Vector2.new(1, 0.5)
+    statusPill.Position = UDim2.new(1, -14, 0.5, 0)
+    statusPill.Size = UDim2.new(0, 72, 0, 20)
+    statusPill.BackgroundColor3 = Color3.fromRGB(28, 30, 38)
+    statusPill.BorderSizePixel = 0
+    Instance.new("UICorner", statusPill).CornerRadius = UDim.new(1, 0)
+    local statusDot = Instance.new("Frame", statusPill)
+    statusDot.BackgroundColor3 = MENU_ACCENT
+    statusDot.Position = UDim2.new(0, 8, 0.5, -3)
+    statusDot.Size = UDim2.new(0, 6, 0, 6)
+    statusDot.BorderSizePixel = 0
+    Instance.new("UICorner", statusDot).CornerRadius = UDim.new(1, 0)
+    local statusText = Instance.new("TextLabel", statusPill)
+    statusText.BackgroundTransparency = 1
+    statusText.Position = UDim2.new(0, 18, 0, 0)
+    statusText.Size = UDim2.new(1, -20, 1, 0)
+    statusText.Font = Enum.Font.GothamBold
+    statusText.Text = "ACTIVE"
+    statusText.TextColor3 = MENU_MUTED
+    statusText.TextSize = 9
+
+    attachMenuDrag(titleBar, menuMain)
+
+    local sidebar = Instance.new("Frame", menuMain)
+    sidebar.Name = "Sidebar"
+    sidebar.BackgroundColor3 = MENU_SIDEBAR
+    sidebar.BorderSizePixel = 0
+    sidebar.Position = UDim2.new(0, 0, 0, 40)
+    sidebar.Size = UDim2.new(0, 132, 1, -64)
+
+    local sideDivider = Instance.new("Frame", menuMain)
+    sideDivider.BackgroundColor3 = Color3.fromRGB(32, 34, 42)
+    sideDivider.BorderSizePixel = 0
+    sideDivider.Position = UDim2.new(0, 132, 0, 40)
+    sideDivider.Size = UDim2.new(0, 1, 1, -64)
+
+    local footer = Instance.new("Frame", menuMain)
+    footer.BackgroundColor3 = MENU_PANEL
+    footer.BorderSizePixel = 0
+    footer.Position = UDim2.new(0, 0, 1, -24)
+    footer.Size = UDim2.new(1, 0, 0, 24)
+    local footerText = Instance.new("TextLabel", footer)
+    footerText.BackgroundTransparency = 1
+    footerText.Size = UDim2.new(1, -16, 1, 0)
+    footerText.Position = UDim2.new(0, 12, 0, 0)
+    footerText.Font = Enum.Font.Gotham
+    footerText.Text = "RMB aim  ·  Q wallbang  ·  Insert menu  ·  Hybrid aim"
+    footerText.TextColor3 = MENU_MUTED
+    footerText.TextSize = 9
+    footerText.TextXAlignment = Enum.TextXAlignment.Left
+
+    local navLayout = Instance.new("UIListLayout", sidebar)
+    navLayout.Padding = UDim.new(0, 4)
+    navLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    navLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+    local navPad = Instance.new("UIPadding", sidebar)
+    navPad.PaddingTop = UDim.new(0, 10)
+    navPad.PaddingLeft = UDim.new(0, 8)
+    navPad.PaddingRight = UDim.new(0, 8)
+
+    local pages = {}
+    local function makeNav(name, order)
+        local btn = Instance.new("TextButton", sidebar)
+        btn.LayoutOrder = order
+        btn.Size = UDim2.new(1, 0, 0, 34)
+        btn.BackgroundColor3 = MENU_ROW
+        btn.BackgroundTransparency = 0.15
+        btn.Font = Enum.Font.GothamBold
+        btn.Text = name
+        btn.TextColor3 = MENU_MUTED
+        btn.TextSize = 10
+        btn.AutoButtonColor = false
+        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+        local indicator = Instance.new("Frame", btn)
+        indicator.Name = "Indicator"
+        indicator.BackgroundColor3 = MENU_ACCENT
+        indicator.BorderSizePixel = 0
+        indicator.Position = UDim2.new(0, 0, 0.15, 0)
+        indicator.Size = UDim2.new(0, 3, 0.7, 0)
+        indicator.Visible = false
+        Instance.new("UICorner", indicator).CornerRadius = UDim.new(1, 0)
+
+        local page = Instance.new("ScrollingFrame", menuMain)
+        page.BackgroundTransparency = 1
+        page.BorderSizePixel = 0
+        page.Position = UDim2.new(0, 142, 0, 48)
+        page.Size = UDim2.new(1, -152, 1, -78)
+        page.ScrollBarThickness = 3
+        page.ScrollBarImageColor3 = MENU_ACCENT
+        page.Visible = false
+        local layout = Instance.new("UIListLayout", page)
+        layout.Padding = UDim.new(0, 6)
+        layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+            page.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 8)
+        end)
+        pages[name] = { btn = btn, page = page, indicator = indicator }
+        return page
+    end
+
+    local aimPage = makeNav("AIMBOT", 1)
+    local visualPage = makeNav("VISUALS", 2)
+    local configPage = makeNav("SETTINGS", 3)
+
+    local function setNav(name)
+        for n, d in pairs(pages) do
+            local on = n == name
+            d.page.Visible = on
+            d.indicator.Visible = on
+            d.btn.BackgroundColor3 = on and Color3.fromRGB(28, 30, 40) or MENU_ROW
+            d.btn.TextColor3 = on and MENU_TEXT or MENU_MUTED
+        end
+    end
+    for n, d in pairs(pages) do
+        d.btn.MouseButton1Click:Connect(function() setNav(n) end)
+    end
+    setNav("AIMBOT")
+
+    addToggle(aimPage, "Enable Aimbot", function() return aimbotEnabled end, function(v) aimbotEnabled = v end)
+    addSlider(aimPage, "Smoothness", 1, 10, function() return Config.Smoothness end, function(v) Config.Smoothness = v end)
+    addCycle(aimPage, "Target Bone", {"Head", "HumanoidRootPart"}, function() return Config.TargetPart end, function(v)
+        Config.TargetPart = v
+        lockedTarget = nil
+    end)
+    addToggle(aimPage, "FOV Circle", function() return Config.FOVCircle end, function(v) Config.FOVCircle = v end)
+    addSlider(aimPage, "FOV Radius", 40, 400, function() return Config.FOVRadius end, function(v) Config.FOVRadius = v end)
+    addToggle(aimPage, "Team Check", function() return Config.TeamCheck end, function(v)
+        Config.TeamCheck = v
+        wallbangHooks.lastPartScan = 0
+        table.clear(wallbangHooks.enemyParts)
+        pcall(updatePlayerList)
+    end)
+    addToggle(aimPage, "Wall Check", function() return Config.WallCheck end, function(v) Config.WallCheck = v end)
+    addToggle(aimPage, "Wallbang (Q)", function() return Config.Wallbang end, function(v) setWallbang(v) end)
+    addToggle(aimPage, "Remote Hook", function() return Config.WallbangRemoteHook end, function(v)
+        Config.WallbangRemoteHook = v
+    end)
+    addToggle(aimPage, "AC Bypass", function() return Config.ACBypass end, function(v)
+        Config.ACBypass = v
+        if v then installACBypass() end
+    end)
+
+    addToggle(visualPage, "ESP", function() return espEnabled and Config.ESP end, function(v)
+        espEnabled = v
+        Config.ESP = v
+    end)
+    addToggle(visualPage, "Tracers", function() return Config.TracerESP end, function(v) Config.TracerESP = v end)
+    addToggle(visualPage, "Name Tags", function() return Config.NameESP end, function(v) Config.NameESP = v end)
+    addToggle(visualPage, "Health Bar", function() return Config.HealthESP end, function(v) Config.HealthESP = v end)
+    addToggle(visualPage, "Distance", function() return Config.DistanceESP end, function(v) Config.DistanceESP = v end)
+    addToggle(visualPage, "Target List", function() return Config.PlayerList end, function(v)
+        Config.PlayerList = v
+        if playerListGui then playerListGui.Enabled = v end
+    end)
+    addSlider(visualPage, "Line Thickness", 1, 4, function() return Config.ESPThickness end, function(v)
+        Config.ESPThickness = v
+        for _, e in pairs(espObjects) do
+            for _, line in ipairs(e.corners) do
+                line.Thickness = v
+            end
+            e.tracer.Thickness = math.max(1, v - 0.25)
+        end
+    end)
+
+    addButton(configPage, "Save Config", MENU_ACCENT, saveConfig)
+    addButton(configPage, "Load Config", Color3.fromRGB(36, 38, 48), function() loadConfig(false) end)
+    addButton(configPage, "Reset Defaults", Color3.fromRGB(36, 38, 48), function()
+        aimbotEnabled = true
+        espEnabled = true
+        Config.Smoothness = 2
+        Config.TeamCheck = true
+        Config.WallCheck = false
+        Config.Wallbang = false
+        Config.WallbangRemoteHook = true
+        Config.ACBypass = true
+        Config.TracerESP = true
+        Config.DistanceESP = true
+        Config.PlayerList = true
+        removeWallbangHooks()
+        if refreshMenuControls then refreshMenuControls() end
+        showNotification("Defaults restored")
+    end)
+    addButton(configPage, "Unload Script", Color3.fromRGB(90, 28, 36), unloadScript)
+end
+
+destroyMenu = function()
+    table.clear(menuRefreshers)
+    if menuGui then
+        menuGui:Destroy()
+        menuGui = nil
+    end
+    menuMain = nil
+    menuOpen = false
+end
+
+toggleMenu = function()
+    menuOpen = not menuOpen
+    if not menuGui or not menuMain then return end
+    menuGui.Enabled = true
+    if menuOpen then
+        menuMain.Size = UDim2.new(0, MENU_W, 0, 0)
+        TweenService:Create(menuMain, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+            Size = UDim2.new(0, MENU_W, 0, MENU_H),
+        }):Play()
+        if refreshMenuControls then refreshMenuControls() end
+    else
+        local tw = TweenService:Create(menuMain, TweenInfo.new(0.22, Enum.EasingStyle.Quart, Enum.EasingDirection.In), {
+            Size = UDim2.new(0, MENU_W, 0, 0),
+        })
+        tw:Play()
+        tw.Completed:Connect(function() if not menuOpen and menuGui then menuGui.Enabled = false end end)
+    end
+end
+
+refreshMenuControls = function()
+    for _, r in ipairs(menuRefreshers) do pcall(r) end
+end
+
+-- // Input // --
+
+local function isUnloadPressed()
+    return UserInputService:IsKeyDown(Config.UnloadKey1) and UserInputService:IsKeyDown(Config.UnloadKey2)
+end
+
+local function onInputBegan(input, processed)
+    if isUnloadPressed() then unloadScript() return end
+    if input.KeyCode == Config.MenuKey and not processed then toggleMenu() return end
+    if input.KeyCode == Config.ToggleKey and not processed then
+        aimbotEnabled = not aimbotEnabled
+        showNotification(aimbotEnabled and "Aimbot ON" or "Aimbot OFF")
+        return
+    end
+    if input.KeyCode == Config.WallbangKey and not processed then
+        setWallbang(not Config.Wallbang)
+        if refreshMenuControls then refreshMenuControls() end
+        return
+    end
+    if aimbotEnabled and input.UserInputType == Config.AimKey then aiming = true end
+end
+
+local function onInputEnded(input)
+    if input.UserInputType == Config.AimKey then
+        aiming = false
+        lockedTarget = nil
+    end
+end
+
+-- // Start // --
+
+local function startCombat()
+    disconnectAll()
+    aiming = false
+    lockedTarget = nil
+    pcall(loadConfig, true)
+    applyMurderDuelsDefaults()
+    startACBypassLoop()
+    pcall(installACBypass)
+    if Config.Wallbang then
+        pcall(function() setWallbang(true, true) end)
+    end
+
+    track(UserInputService.InputBegan:Connect(onInputBegan))
+    track(UserInputService.InputEnded:Connect(onInputEnded))
+
+    track(RunService.PreRender:Connect(function()
+        Camera = workspace.CurrentCamera
+        if not scriptActive then return end
+        pcall(runAimbot)
+        pcall(updateESP)
+        pcall(updatePlayerList)
+        pcall(function()
+            local now = tick()
+            if isAimHeld() then
+                fovHasTarget = lockedTarget ~= nil
+            elseif now - lastFovScan >= FOV_SCAN_INTERVAL then
+                lastFovScan = now
+                fovHasTarget = searchClosestTarget() ~= nil
+            end
+            updateFOV(fovHasTarget)
+        end)
+    end))
+
+    track(RunService.RenderStepped:Connect(function()
+        if Config.Wallbang then
+            refreshEnemyHitParts()
+        end
+    end))
+
+    for _, p in ipairs(Players:GetPlayers()) do createPlayerESP(p) end
+    track(Players.PlayerAdded:Connect(createPlayerESP))
+    track(Players.PlayerRemoving:Connect(removePlayerESP))
+
+    pcall(createPlayerList)
+    track(Players.PlayerAdded:Connect(onPlayerListAdded))
+    track(Players.PlayerRemoving:Connect(removePlayerListRow))
+
+    pcall(createMenu)
+    if refreshMenuControls then refreshMenuControls() end
+    pcall(ensureFOV)
+
+    if isMurderDuels() then
+        showNotification("Aimbot by Xylo's Marketplace | MD | Hybrid aim")
+    else
+        showNotification("Aimbot by Xylo's Marketplace loaded")
+    end
+    getgenv().UniversalCombatUnload = unloadScript
+end
+
+if getgenv().UniversalCombatUnload then pcall(getgenv().UniversalCombatUnload) task.wait(0.15) end
+getgenv().UniversalCombatRunning = true
+
+local ok, err = pcall(startCombat)
+if not ok then
+    warn("[XyloAimbot] " .. tostring(err))
+    pcall(function()
+        showNotification("Error: " .. tostring(err):sub(1, 80))
+    end)
+end
